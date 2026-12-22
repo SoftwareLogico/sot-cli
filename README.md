@@ -201,7 +201,7 @@ base_url = "https://openrouter.ai/api/v1"
 model = "x-ai/grok-4.1-fast"
 temperature = 0.7
 max_output_tokens = 32768
-reasoning_effort = "medium" # options: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" — silently ignored by non-reasoning upstreams; "none" sends enabled:false, "xhigh" caps reasoning.max_tokens
+reasoning_effort = "medium" # forwarded as-is inside {"reasoning": {"effort": ...}} (xhigh, max, ... whatever the model accepts — no local clamp); reasoning.max_tokens is never sent (OpenRouter 400 if mixed with effort)
 
 [providers.lmstudio]
 base_url = "http://localhost:1234/v1"

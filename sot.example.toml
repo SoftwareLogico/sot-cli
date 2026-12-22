@@ -178,10 +178,11 @@ max_output_tokens = 32768
 http_referer = "https://github.com/SoftwareLogico/sot-cli"     # for rankings
 app_title = "sot-cli"                                          # for rankings
 categories = "coding,developer-tools"                          # OpenRouter attribution (up to 2, lowercase, hyphen-separated)
-# reasoning effort hint ("none"|"minimal"|"low"|"medium"|"high"|"xhigh")
-# OpenRouter nested format: {"reasoning": {"effort": "..."}}; "none" also
-# sends enabled:false and "xhigh" caps reasoning.max_tokens, so a long prompt
-# cannot return empty on finish_reason="length".
+# reasoning effort hint — forwarded AS-IS inside {"reasoning": {"effort": "..."}}:
+# models differ in what their enum accepts ("xhigh", "max", both, ...) so there
+# is no local ladder or clamp. reasoning.max_tokens is never sent: OpenRouter
+# rejects it together with reasoning.effort (HTTP 400 "Only one of ... can be
+# specified"); the only output cap is max_output_tokens.
 reasoning_effort = "medium"
 # OpenRouter provider selection — restrict which upstream serves the model.
 # Examples: "Anthropic", "Google", "Mistral", "DeepSeek", etc.

@@ -1260,16 +1260,21 @@ def _is_openai_reasoning_model(model: str) -> bool:
 
 
 # ── Documented reasoning_effort scale, per fixed provider ───────────────
-# The four FIXED providers each expose their own accepted set, documented in
-# ARCHITECTURE.md, README.md and sot.example.toml. Anything outside the set is
-# clamped DOWN to the closest documented level instead of being forwarded raw:
-# a raw `max` is HTTP 400 on LM Studio and unvalidated on NVIDIA NIM.
+# The FIXED providers below (lmstudio, bedrock, nvidia) each expose their own
+# accepted set, documented in ARCHITECTURE.md, README.md and sot.example.toml.
+# Anything outside the set is clamped DOWN to the closest documented level
+# instead of being forwarded raw: a raw `max` is HTTP 400 on LM Studio and
+# unvalidated on NVIDIA NIM. `openrouter` is NOT in this ladder on purpose:
+# its `reasoning.effort` is forwarded verbatim (see the OpenRouter branch of
+# build_chat_completions_payload).
 #
 # `openai` is not fixed — it is the alias for arbitrary OpenAI-compatible
 # endpoints (Lyber, Strata, vLLM, ...), so it takes the widest shared set and
 # only the real OpenAI reasoning class gets clamped harder.
 _REASONING_LADDER: dict[str, tuple[str, ...]] = {
-    "openrouter": ("none", "minimal", "low", "medium", "high", "xhigh"),
+    # NB: `openrouter` is NOT here. Its `reasoning.effort` is forwarded
+    # verbatim (models differ: xhigh, max, both) — see the openrouter
+    # branch of build_chat_completions_payload.
     "lmstudio": ("none", "minimal", "low", "medium", "high", "xhigh"),
     "bedrock": ("none", "minimal", "low", "medium", "high", "xhigh"),
     "nvidia": ("none", "medium", "high", "xhigh"),
@@ -1297,7 +1302,6 @@ _EFFORT_ORDER: tuple[str, ...] = (
 # NVIDIA clamps `low`/`minimal` UP to medium (its templates know high/medium
 # only and `none` would switch thinking off entirely); the rest clamp down.
 _REASONING_CLAMP: dict[str, dict[str, str]] = {
-    "openrouter": {"max": "xhigh"},
     "lmstudio": {"max": "xhigh"},
     "bedrock": {"max": "high", "xhigh": "high", "minimal": "low", "none": "minimal"},
     "nvidia": {"minimal": "medium", "low": "medium", "max": "high"},
@@ -1554,19 +1558,18 @@ def build_chat_completions_payload(request: ProviderRequest, resolved_model: str
     # OpenRouter docs: https://openrouter.ai/docs/features/reasoning
     # Bedrock Mantle is OpenAI-compatible and accepts the same format.
     # OpenRouter reasoning effort
+    #
+    # Forwarded AS-IS: no local ladder, no clamping. Upstream models differ
+    # in what their effort enum accepts (some take `xhigh`, some `max`, some
+    # both), so only the provider can decide. `reasoning.max_tokens` is
+    # NEVER sent: OpenRouter rejects it together with `reasoning.effort`
+    # (HTTP 400: "Only one of \"reasoning.effort\" and \"reasoning.max_tokens\"
+    # can be specified"), and the only output cap is `max_output_tokens`
+    # (payload `max_tokens`).
     if is_openrouter and request.reasoning_effort:
-        effort = _clamp_effort("openrouter", request.reasoning_effort)
+        effort = str(request.reasoning_effort).strip().lower()
         if effort:
-            reasoning: dict[str, Any] = {"effort": effort}
-            if effort == "none":
-                reasoning["enabled"] = False
-            elif effort == "xhigh":
-                # The top of the ladder parks ~95% of max_tokens in thinking.
-                # Without a ceiling, a big prompt comes back empty with
-                # finish_reason="length" and the empty-reply retry bills the
-                # same turn twice.
-                reasoning["max_tokens"] = max(1024, int(request.max_output_tokens * 0.7))
-            payload["reasoning"] = reasoning
+            payload["reasoning"] = {"effort": effort}
 
     # Bedrock Mantle reasoning effort
     if request.provider_name == "bedrock" and request.reasoning_effort:
