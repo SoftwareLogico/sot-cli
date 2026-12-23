@@ -101,6 +101,10 @@ class ProviderCapability:
     modality: str = ""  # e.g. "text+image->text"
     quantization: str = ""  # e.g. "Q8_0" (lmstudio)
     parameter_count: str = ""  # e.g. "27B" (lmstudio)
+    # False when the provider advertises that the model does NOT accept a
+    # `temperature` sampling parameter (Modal's /v1/models lists the accepted
+    # sampling params per model). Default True keeps every other provider as-is.
+    supports_temperature: bool = True
 
 
 @dataclass
@@ -145,6 +149,10 @@ class ProviderRequest:
     # ProviderCapability). Empty = no restriction known; a model that only
     # advertises off/on is collapsed to the native boolean toggle.
     reasoning_options: tuple[str, ...] = ()
+
+    # False when the model does not accept `temperature` (set by the adapter
+    # from ProviderCapability before the payload is built).
+    supports_temperature: bool = True
 
 
 @dataclass

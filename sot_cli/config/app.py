@@ -11,7 +11,7 @@ else:
     import tomli as tomllib  # pyright: ignore[reportMissingImports]
 
 
-ProviderName = Literal["lmstudio", "openrouter", "openai", "xai", "ollama", "nvidia", "bedrock"]
+ProviderName = Literal["lmstudio", "openrouter", "openai", "xai", "ollama", "nvidia", "bedrock", "modal"]
 
 
 def _read_default_config_template() -> str:
@@ -32,7 +32,7 @@ def _read_default_config_template() -> str:
 
 
 DEFAULT_CONFIG_TEMPLATE = _read_default_config_template()
-KNOWN_PROVIDERS: tuple[ProviderName, ...] = ("lmstudio", "openrouter", "openai", "ollama", "nvidia", "bedrock")
+KNOWN_PROVIDERS: tuple[ProviderName, ...] = ("lmstudio", "openrouter", "openai", "ollama", "nvidia", "bedrock", "modal")
 
 
 class ConfigError(ValueError):

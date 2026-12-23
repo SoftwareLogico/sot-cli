@@ -440,6 +440,10 @@ def _render_resumed_summary(
     elif snapshot.get("Context"):
         table.add_row("Context", escape(str(snapshot["Context"])))
 
+    tokens_per_second = snapshot.get("Tokens per Second")
+    if tokens_per_second:
+        table.add_row("Tokens per Second", escape(str(tokens_per_second)))
+
     sot_files = render_extras.get("sot_files") or []
     if isinstance(sot_files, list) and sot_files:
         try:
@@ -768,7 +772,7 @@ _LOCAL_DEFAULT_PORTS: dict[str, str] = {
 }
 
 _OPTIONAL_KEY_PROVIDERS: set[str] = {"lmstudio", "ollama", "openai"}
-_MODEL_CONFIGURABLE_PROVIDERS: set[str] = {"openrouter", "nvidia", "openai"}
+_MODEL_CONFIGURABLE_PROVIDERS: set[str] = {"openrouter", "nvidia", "openai", "modal"}
 _OPENAI_DEFAULT_URL = "https://api.openai.com/v1"
 
 
@@ -1235,7 +1239,7 @@ Examples:
   sot-cli prompt --no-media                 Text-only: never send images/PDF/audio/video
 """,
     )
-    _PROVIDER_CHOICES = ["lmstudio", "openrouter", "openai", "ollama", "nvidia", "bedrock"]
+    _PROVIDER_CHOICES = ["lmstudio", "openrouter", "openai", "ollama", "nvidia", "bedrock", "modal"]
 
     # ── Global options ──
     parser.add_argument("--config", default=None, help="Path to sot.toml")
@@ -1722,6 +1726,17 @@ async def _run_command_turn(
             elif pct >= 75:
                 usage_table.add_row("Warning", "[bold yellow]⚠️ Context is getting full. Consider detaching unused files.[/bold yellow]")
 
+        # Throughput: output tokens / model generation time (falls back to the
+        # whole turn duration when no generation timing was recorded).
+        completion_tokens = result.usage.get("completion_tokens")
+        tokens_per_second: float | None = None
+        if isinstance(completion_tokens, (int, float)) and completion_tokens > 0:
+            _gen_seconds = float(getattr(result, "generation_seconds", 0.0) or 0.0)
+            _tps_denominator = _gen_seconds if _gen_seconds > 0 else turn_duration
+            if _tps_denominator > 0:
+                tokens_per_second = completion_tokens / _tps_denominator
+                usage_table.add_row("Tokens per Second", f"{tokens_per_second:,.1f} tok/s")
+
         sot_files = set(conversation_state.sot.tracked_files.keys()).union(conversation_state.sot.tracked_media.keys())
         if sot_files:
             try:
@@ -1781,6 +1796,8 @@ async def _run_command_turn(
             # Store raw numeric context info for first-turn tool validation
             meta_snapshot["__ctx_prompt_tokens__"] = int(latest_prompt_tokens)
             meta_snapshot["__ctx_length__"] = int(ctx_len)
+        if tokens_per_second is not None:
+            meta_snapshot["Tokens per Second"] = f"{tokens_per_second:,.1f} tok/s"
         if sot_files:
             meta_snapshot["SoT Tracked Files"] = len(sot_files)
             token_estimates = getattr(conversation_state.sot, "tracked_file_estimated_tokens", None) or {}

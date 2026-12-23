@@ -20,3 +20,7 @@ api_key = "..." #or empty if is a openAI like API
 
 [providers.bedrock]
 api_key = "bedrock-api-key-..."
+
+[providers.modal]
+# Proxy Token: join the token ID and secret with a period (wk-<id>.ws-<secret>)
+api_key = "wk-<proxy-token-id>.ws-<proxy-token-secret>"

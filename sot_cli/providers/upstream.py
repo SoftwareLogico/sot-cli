@@ -53,6 +53,7 @@ DIALECTS: tuple[str, ...] = (
     "lmstudio",
     "nvidia",
     "bedrock",
+    "modal",
     "openai",
     "generic",
 )
@@ -66,6 +67,7 @@ _HOST_SIGNATURES: tuple[tuple[str, str], ...] = (
     ("openrouter.ai", "openrouter"),
     ("integrate.api.nvidia.com", "nvidia"),
     ("bedrock-mantle", "bedrock"),
+    ("modal.direct", "modal"),
     ("api.openai.com", "openai"),
     ("localhost:1234", "lmstudio"),
     ("127.0.0.1:1234", "lmstudio"),

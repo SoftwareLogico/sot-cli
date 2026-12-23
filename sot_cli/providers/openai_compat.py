@@ -714,6 +714,8 @@ class OpenAICompatibleAdapter:
             await self._detect_nvidia_capabilities()
         elif self.name == "bedrock":
             await self._detect_bedrock_capabilities()
+        elif self.name == "modal":
+            await self._detect_modal_capabilities()
         elif self.name == "openai":
             # The alias holds ANY OpenAI-compatible endpoint, and each real
             # backend has its own reasoning dialect — one that rejects an
@@ -1048,11 +1050,76 @@ class OpenAICompatibleAdapter:
             context_length=1_000_000,
         )
 
+    async def _detect_modal_capabilities(self) -> None:
+        """Modal Model APIs / Endpoints: GET /models returns per-model metadata.
+
+        Modal's OpenAI-compatible /v1/models payload is richer than the
+        standard list: each entry carries context_length, max_output_length,
+        input_modalities, supported_features, supported_sampling_parameters
+        and reasoning_options (the effort levels the model accepts).
+        """
+        try:
+            headers = {"Authorization": f"Bearer {self.api_key}", **self.extra_headers}
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.get(f"{self.base_url}/models", headers=headers)
+                if resp.status_code == 401:
+                    raise ValueError("Invalid API key for Modal.")
+                if resp.status_code != 200:
+                    raise RuntimeError(f"Failed to fetch models from Modal (HTTP {resp.status_code}).")
+                models = resp.json().get("data", [])
+        except httpx.RequestError as exc:
+            raise RuntimeError(f"Could not connect to Modal at {self.base_url}: {exc}") from exc
+
+        if not models:
+            raise ValueError("No models found in Modal. Check your Proxy Token and Model API.")
+
+        model_info = None
+        if not self.model:
+            model_info = models[0]
+            self.model = model_info.get("id", "") or ""
+        else:
+            for m in models:
+                mid = m.get("id", "")
+                if mid == self.model or mid.startswith(self.model):
+                    model_info = m
+                    break
+            if model_info is None:
+                raise ValueError(f"Model '{self.model}' not found in Modal.")
+
+        inputs = {str(x).lower() for x in (model_info.get("input_modalities") or [])}
+        outputs = [str(x).lower() for x in (model_info.get("output_modalities") or [])]
+        features = {str(x).lower() for x in (model_info.get("supported_features") or [])}
+        sampling = {str(x).lower() for x in (model_info.get("supported_sampling_parameters") or [])}
+
+        reasoning_options: tuple[str, ...] = ()
+        raw_reasoning_options = model_info.get("reasoning_options")
+        if isinstance(raw_reasoning_options, list):
+            for option in raw_reasoning_options:
+                if isinstance(option, dict) and option.get("type") == "effort":
+                    values = option.get("values")
+                    if isinstance(values, list):
+                        reasoning_options = tuple(str(v).lower() for v in values if str(v).strip())
+                        break
+
+        self.capability = ProviderCapability(
+            supports_tools=("tools" in features) if features else True,
+            supports_images="image" in inputs,
+            supports_pdfs="file" in inputs or "pdf" in inputs,
+            supports_audio="audio" in inputs,
+            supports_video="video" in inputs,
+            supports_reasoning=bool(reasoning_options) or "reasoning" in features,
+            reasoning_options=reasoning_options,
+            context_length=model_info.get("context_length"),
+            max_completion_tokens=model_info.get("max_output_length"),
+            supports_temperature=("temperature" in sampling) if sampling else True,
+            modality=f"{'+'.join(sorted(inputs)) or 'text'}->{'+'.join(outputs) or 'text'}",
+        )
 
     async def stream_turn(self, request: ProviderRequest):
         url = f"{self.base_url}/chat/completions"
         resolved_model = self.model or request.model
         request.reasoning_options = tuple(getattr(self.capability, "reasoning_options", ()) or ())
+        request.supports_temperature = bool(getattr(self.capability, "supports_temperature", True))
         request.upstream_dialect = self.upstream_dialect
         request.upstream_ignored = self.upstream_ignored
         payload = build_chat_completions_payload(request, resolved_model)
@@ -1064,6 +1131,10 @@ class OpenAICompatibleAdapter:
         }
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
+        if self.name == "modal" and request.session_id:
+            # Pin the conversation to one Modal container so its prompt-prefix
+            # cache is reused across rounds and turns (best-effort affinity).
+            headers["Modal-Routing-Affinity-Key"] = request.session_id
 
         payload = sanitize_json(payload)
         _write_session_json("request", {"url": url, "payload": payload}, session_id=request.session_id)
@@ -1174,6 +1245,7 @@ class OpenAICompatibleAdapter:
         url = f"{self.base_url}/chat/completions"
         resolved_model = self.model or request.model
         request.reasoning_options = tuple(getattr(self.capability, "reasoning_options", ()) or ())
+        request.supports_temperature = bool(getattr(self.capability, "supports_temperature", True))
         request.upstream_dialect = self.upstream_dialect
         request.upstream_ignored = self.upstream_ignored
         payload = build_chat_completions_payload(request, resolved_model)
@@ -1186,6 +1258,10 @@ class OpenAICompatibleAdapter:
         }
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
+        if self.name == "modal" and request.session_id:
+            # Pin the conversation to one Modal container so its prompt-prefix
+            # cache is reused across rounds and turns (best-effort affinity).
+            headers["Modal-Routing-Affinity-Key"] = request.session_id
 
         payload = sanitize_json(payload)
         _write_session_json("request", {"url": url, "payload": payload}, session_id=request.session_id)
@@ -1509,7 +1585,7 @@ def build_chat_completions_payload(request: ProviderRequest, resolved_model: str
     # reasoning class lets the model use its baked-in default (effectively 1,
     # but it's not even an addressable knob for these models). All other
     # providers always get `temperature`.
-    if not openai_is_reasoning:
+    if not openai_is_reasoning and getattr(request, "supports_temperature", True):
         payload["temperature"] = request.temperature
 
     if request.stream:
@@ -1517,7 +1593,7 @@ def build_chat_completions_payload(request: ProviderRequest, resolved_model: str
 
     if request.enable_tools and request.tools:
         tools = request.tools
-        if is_openai or request.provider_name == "lmstudio":
+        if is_openai or request.provider_name in ("lmstudio", "modal"):
             # OpenAI's tool-call validator rejects schemas that use
             # oneOf/anyOf/allOf/not at the TOP LEVEL of `function.parameters`
             # (HTTP 400: "schema must have type 'object' and not have ...").
@@ -1538,7 +1614,7 @@ def build_chat_completions_payload(request: ProviderRequest, resolved_model: str
     # (`sot_cli/providers/upstream.py`), never from a blind guess; `generic` is
     # the last resort and clamps to the intersection every server understands.
     # Real OpenAI models only get it on the reasoning class, top out at `high`.
-    if request.provider_name in ("openai", "lmstudio", "ollama") and request.reasoning_effort:
+    if request.provider_name in ("openai", "lmstudio", "ollama", "modal") and request.reasoning_effort:
         dialect = _dialect_of(request)
         effort = _clamp_effort(dialect, request.reasoning_effort)
         if is_openai and openai_is_reasoning:

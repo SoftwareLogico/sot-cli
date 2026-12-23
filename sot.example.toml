@@ -229,6 +229,24 @@ reasoning_effort = "high"
 thinking_type = "adaptive"
 project_id = "proj_pcz....." #default
 
+# ── Modal (Model APIs / Endpoints) ─────────────────────────────────────
+#  OpenAI-compatible inference on Modal. Create a Model API in the Modal
+#  dashboard (or `modal endpoint create --shared --model <model-id>`) and
+#  authenticate with a Proxy Token: join the token ID and secret with a
+#  period (`wk-<id>.ws-<secret>`) in sot.keys.toml.
+#  base_url: https://inference.us-west.modal.direct/v1 (use eu-west for EU models)
+#  model: the Model API hostname shown in the dashboard (or the endpoint name).
+[providers.modal]
+base_url = "https://inference.us-west.modal.direct/v1"
+model = "my-endpoint.us-west.modal.direct"
+subagent_model = ""
+temperature = 0.7
+max_output_tokens = 32768
+# Forwarded as the flat top-level `reasoning_effort` field. Accepted values
+# depend on the model (the /v1/models payload lists them in reasoning_options,
+# e.g. low | medium | high | xhigh | max).
+reasoning_effort = "high"
+
 
 # ── Ollama (local) ─────────────────────────────────────────────────────
 #  Run models locally with Ollama. Just point to your Ollama server.

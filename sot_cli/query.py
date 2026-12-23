@@ -5,6 +5,7 @@ from dataclasses import dataclass, field, replace
 import json
 import re
 import sys
+import time
 from typing import Any
 
 from sot_cli.spinners import SPINNERS
@@ -201,6 +202,10 @@ class TurnResult:
     usage: dict[str, Any] = field(default_factory=dict)
     is_error: bool = False
     finished_reason: str = ""  # "length" if the model hit max_output_tokens
+    # Wall-clock seconds spent waiting on the model across every round of the
+    # turn (retries included, tool execution excluded). Feeds the
+    # "Tokens per Second" row of the Turn Summary.
+    generation_seconds: float = 0.0
 
 
 @dataclass
@@ -667,6 +672,7 @@ async def run_tool_loop(
             compression_reasoning_trunc_chars=request.compression_reasoning_trunc_chars,
             reasoning_effort=request.reasoning_effort,
         )
+        _generation_started = time.perf_counter()
         turn_result = await run_single_turn(
             adapter,
             plain_request,
@@ -683,6 +689,7 @@ async def run_tool_loop(
             stream_resume_enabled=runtime.config.tools.stream_resume_enabled,
             stream_resume_tail_chars=runtime.config.tools.stream_resume_tail_chars,
         )
+        turn_result.generation_seconds = time.perf_counter() - _generation_started
         # SoT Step 6: Clean — save assistant response to permanent history.
         # reasoning_details are consolidated before persisting: streaming
         # providers send one entry per token-delta; merging consecutive
@@ -800,6 +807,7 @@ async def run_tool_loop(
                 spinner="sot_robot",
                 spinner_style="bold bright_cyan",
             )
+            _attempt_started = time.perf_counter()
             try:
                 if round_request.stream:
                     prompt_status.start()
@@ -822,8 +830,10 @@ async def run_tool_loop(
                 else:
                     with prompt_status:
                         completion = await adapter.complete_turn(round_request)
+                result.generation_seconds += time.perf_counter() - _attempt_started
                 break
             except UpstreamStreamError as exc:
+                result.generation_seconds += time.perf_counter() - _attempt_started
                 if stream_attempt >= stream_retry_attempts or not exc.retryable:
                     raise
                 resume_block = None

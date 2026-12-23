@@ -1,7 +1,7 @@
 # sot-cli 🚀 Limitless Local AI Agent
 
 [![Python](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
-[![Providers](https://img.shields.io/badge/Providers-OpenRouter%20%7C%20LMStudio%20%7C%20OpenAI%20%7C%20Ollama%20%7C%20NVIDIA%20%7C%20Bedrock-brightgreen.svg)](ARCHITECTURE.md)
+[![Providers](https://img.shields.io/badge/Providers-OpenRouter%20%7C%20LMStudio%20%7C%20OpenAI%20%7C%20Ollama%20%7C%20NVIDIA%20%7C%20Bedrock%20%7C%20Modal-brightgreen.svg)](ARCHITECTURE.md)
 [![Stars](https://img.shields.io/github/stars/softwarelogico/sot-cli?style=social)](https://github.com/softwarelogico/sot-cli)
 [![License](https://img.shields.io/github/license/SoftwareLogico/sot-cli?style=flat&logo=mit)](LICENSE)
 
@@ -26,7 +26,7 @@ The name `sot-cli` is a direct nod to the architectural pattern it is built arou
 - **🤖 Async Multi-Agent**: Delegate trial-and-error to cheap sub-agents (empty ctx).
 - **⚡ Batch Orchestration**: Multi-tools + bash/Python scripts in ONE turn.
 - **🔧 Full Tools**: 31 built-in (incl. unrestricted shell, regex code search, batched multi-file surgical edits, 15 browser automation tools) + MCP extensible.
-- **🌐 Multi-Provider**: Switch OpenRouter/LMStudio/OpenAI/Ollama/NVIDIA/Bedrock live.
+- **🌐 Multi-Provider**: Switch OpenRouter/LMStudio/OpenAI/Ollama/NVIDIA/Bedrock/Modal live.
 - **🖥️ Browser Automation**: Human-like web browsing — navigate, click, type, screenshot, and tab management (powered by browser-use). Use your real Chrome/Brave/Edge profiles or a clean session.
 - **💰 Native Prompt Caching**: Payload architecture designed for prefix-matching, saving up to 50% API costs on long histories by caching static dialogue and keeping dynamic files at the bottom.
 - **🧠 Context Awareness**: Real-time context limit tracking (Allocated vs. Max, overridable with `--context_limit`) with visual terminal warnings to prevent token overflow.
@@ -161,6 +161,7 @@ sot-cli is compatible with any OpenAI‑compatible (OpenAI‑like) API. The foll
 - ✅ NVIDIA
 
 - ✅ Bedrock
+- ✅ Modal (Model APIs / Endpoints)
 
 We will continue adding and testing more providers — contributions welcome.
 
@@ -189,6 +190,9 @@ api_key = "nvapi-your-key-here"
 
 [providers.bedrock]
 api_key = "your-bedrock-api-key"
+
+[providers.modal]
+api_key = "wk-<proxy-token-id>.ws-<proxy-token-secret>"
 ```
 
 ### Configure providers
@@ -239,6 +243,14 @@ reasoning_effort = "high"  # "none"|"minimal"|"low"|"medium"|"high"|"xhigh" — 
 # thinking_type: "adaptive" for Fable 5 / Opus 4 / Claude 3.7+, "enabled" for older Claude
 # Omit to auto-detect from model name.
 thinking_type = "adaptive"
+
+[providers.modal]
+base_url = "https://inference.us-west.modal.direct/v1" # use eu-west for EU models
+model = "my-endpoint.us-west.modal.direct" # Model API hostname from the dashboard
+subagent_model = ""
+temperature = 0.7
+max_output_tokens = 32768
+reasoning_effort = "high" # flat top-level reasoning_effort, forwarded as-is; accepted levels are per-model (see /v1/models reasoning_options, e.g. low|medium|high|xhigh|max)
 ```
 
 For full per-provider field semantics (including OpenAI-specific quirks like `max_completion_tokens` and tool schema sanitization), see [ARCHITECTURE.md → Provider configuration](ARCHITECTURE.md#provider-configuration-providersx).
@@ -250,10 +262,10 @@ For full per-provider field semantics (including OpenAI-specific quirks like `ma
 sot-cli
 
 # Or override the provider explicitly
-sot-cli --provider [openrouter/lmstudio/openai/ollama/nvidia/bedrock]
+sot-cli --provider [openrouter/lmstudio/openai/ollama/nvidia/bedrock/modal]
 # e.g. sot-cli --provider openai
 
-sot-cli --provider [openrouter/lmstudio/openai/ollama/nvidia/bedrock] --model modelName
+sot-cli --provider [openrouter/lmstudio/openai/ollama/nvidia/bedrock/modal] --model modelName
 # Start a session (3 equivalent forms)
 sot-cli
 sot-cli prompt
