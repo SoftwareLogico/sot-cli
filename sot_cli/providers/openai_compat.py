@@ -41,14 +41,111 @@ from sot_cli.providers.upstream import resolve as resolve_upstream
 _FAILURE_WORD_PATTERN = re.compile(r"\b(fail\w*|error\w*)\b", re.IGNORECASE)
 
 
+# ─── Image special-token guard ───────────────────────────────────────────
+#
+# The guard breaks the token shape by inserting a zero-width space right
+# after the opening "<". The text is visually identical and the model still
+# reads the same characters, but the tokenizer no longer sees an atomic
+# special token. Only image-placeholder-shaped markers are touched (name
+# contains "image"): ordinary mentions such as ``<|endoftext|>`` in source
+# code keep their exact bytes, because those are not counted by the template.
+# The character-class runs are bounded ({0,64}) on purpose: an unbounded
+# ``A*imageB*`` around the literal is the classic quadratic-backtracking
+# shape, and the sanitizer runs over multi-megabyte payloads (a single
+# encoded image is ~1.7 MB of base64 that also contains the word "image").
+# Real token names are a few characters long, so the bound costs nothing.
+_IMAGE_SPECIAL_TOKEN_RE = re.compile(
+    r"<[|｜](?P<name>[A-Za-z0-9_▁.\-]{0,64}image[A-Za-z0-9_▁.\-]{0,64})[|｜]>",
+    re.IGNORECASE,
+)
+_ZWSP = "\u200b"
+
+
+def _neutralize_image_special_tokens(text: str) -> str:
+    """Break the token shape of image special-token literals inside ``text``.
+
+    ``<｜deepseek_image｜>`` becomes ``<\u200b｜deepseek_image｜>``. Pure and
+    idempotent: a string already carrying the zero-width space no longer
+    matches, so re-running the sanitizer produces identical bytes (which is
+    what keeps prefix-matching prompt caches hitting across rounds/turns).
+    """
+    if not isinstance(text, str) or "<" not in text:
+        return text
+    if "image" not in text.lower():
+        return text
+    return _IMAGE_SPECIAL_TOKEN_RE.sub(lambda m: "<" + _ZWSP + m.group(0)[1:], text)
+
+
+def _sanitize_content_image_tokens(content: Any) -> Any:
+    """Neutralize image special-token literals in a message ``content``.
+
+    Accepts the two shapes the runtime emits: a plain string, or a list of
+    content parts (text parts are rewritten, media/file parts are forwarded
+    untouched). The input is never mutated — only a changed container is
+    rebuilt, so an untouched message keeps sharing its original objects.
+    """
+    if isinstance(content, str):
+        return _neutralize_image_special_tokens(content)
+    if isinstance(content, list):
+        rebuilt: list[Any] = []
+        changed = False
+        for part in content:
+            if (
+                isinstance(part, dict)
+                and part.get("type") in {"text", "output_text"}
+                and isinstance(part.get("text"), str)
+            ):
+                new_text = _neutralize_image_special_tokens(part["text"])
+                if new_text != part["text"]:
+                    new_part = dict(part)
+                    new_part["text"] = new_text
+                    rebuilt.append(new_part)
+                    changed = True
+                    continue
+            rebuilt.append(part)
+        return rebuilt if changed else content
+    return content
+
+
+def _sanitize_reasoning_image_tokens(msg: dict[str, Any]) -> None:
+    """Neutralize image special-token literals in round-tripped reasoning.
+
+    Some chat templates render a previous assistant's ``reasoning_content``
+    back into the prompt; a literal marker there would be counted the same
+    way as one in ``content``. ``msg`` is a shallow copy of the caller's
+    message, so mutating the fields in place never touches chat_history.
+    """
+    if isinstance(msg.get("reasoning"), str):
+        msg["reasoning"] = _neutralize_image_special_tokens(msg["reasoning"])
+    details = msg.get("reasoning_details")
+    if isinstance(details, list):
+        rebuilt: list[Any] = []
+        changed = False
+        for entry in details:
+            if isinstance(entry, dict) and isinstance(entry.get("text"), str):
+                new_text = _neutralize_image_special_tokens(entry["text"])
+                if new_text != entry["text"]:
+                    new_entry = dict(entry)
+                    new_entry["text"] = new_text
+                    rebuilt.append(new_entry)
+                    changed = True
+                    continue
+            rebuilt.append(entry)
+        if changed:
+            msg["reasoning_details"] = rebuilt
+
+
 # ─── Outbound message sanitizer ──────────────────────────────────────────
 #
 # This module is the LAST transformation before the chat payload reaches
-# the network. It enforces three independent invariants:
+# the network. It enforces four independent invariants:
 #
 #   1. Schema strictness — drop empty husks that strict providers reject.
 #   2. Tool-call ↔ tool-message single-use pairing (orphan/duplicate cleanup).
-#   3. SoT-aware compression of OLD turns:
+#   3. Image special-token guard — break literal image markers in text so a
+#      chat template never miscounts them as placeholders (see
+#      _neutralize_image_special_tokens).
+#   4. SoT-aware compression of OLD turns:
 #        * Reasoning of tool-bearing assistants is truncated to N chars.
 #        * Successful (write_file | edit_files) pairs are replaced by a
 #          single `user`-role "SYSTEM MESSAGE: ..." log line that names
@@ -244,7 +341,7 @@ def _build_system_message_user(fragments: list[str]) -> dict[str, Any]:
     uppercase intentionally — the system-prompt rule that explains this
     format keys on that exact prefix.
     """
-    body = " | ".join(fragments)
+    body = _neutralize_image_special_tokens(" | ".join(fragments))
     return {"role": "user", "content": _SYSTEM_MESSAGE_PREFIX + "used tools: " + body}
 
 
@@ -315,6 +412,11 @@ def _sanitize_messages_for_provider(
 
     Pipeline (each pass operates on a shallow copy; the caller's
     chat_history is never mutated):
+
+    Before the three passes below, image special-token literals in message
+    text are neutralized (see :func:`_neutralize_image_special_tokens`) so a
+    chat template never miscounts them as image placeholders (HTTP 400
+    "Request has N image(s) but the prompt has M image placeholders").
 
     1. **Schema strictness — drop empty husks.** Assistant messages
        whose ``content`` is ``None`` (or whitespace-only) AND that have
@@ -436,6 +538,15 @@ def _sanitize_messages_for_provider(
         role = msg.get("role")
         in_closed_turn = index < last_user_idx
 
+        # Image special-token guard: a literal marker in text (from the
+        # model, a tracked file or a pasted prompt) would be tokenized as
+        # the real special token and counted as an image placeholder even
+        # though no image content block backs it.
+        if msg.get("content") is not None:
+            sanitized_content = _sanitize_content_image_tokens(msg.get("content"))
+            if sanitized_content != msg.get("content"):
+                msg["content"] = sanitized_content
+
         if role == "user":
             if msg.get("content") is None:
                 continue
@@ -445,6 +556,8 @@ def _sanitize_messages_for_provider(
         if role == "assistant":
             tool_calls = msg.get("tool_calls")
             has_tool_calls = isinstance(tool_calls, list) and bool(tool_calls)
+
+            _sanitize_reasoning_image_tokens(msg)
 
             # Closed-turn reasoning truncation applies whenever this
             # assistant carries tool_calls — it is the "intermediate"
@@ -529,6 +642,12 @@ def _sanitize_messages_for_provider(
                         # Drop so the provider never sees broken JSON and the
                         # model can retry on the next turn.
                         continue
+                    sanitized_args = _neutralize_image_special_tokens(args)
+                    if sanitized_args != args:
+                        tc = dict(tc)
+                        func_copy = dict(func)
+                        func_copy["arguments"] = sanitized_args
+                        tc["function"] = func_copy
                     if tc_id not in tool_response_ids:
                         # Orphan: no tool message in this batch will pair
                         # with us. Drop to preserve the strict invariant.
